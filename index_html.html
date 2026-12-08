@@ -1,0 +1,1530 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>FaceCheck AI - ระบบลงเวลาเข้า-ออกด้วยใบหน้า</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Prompt & Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Prompt:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- face-api.js สำหรับตรวจจับและจดจำใบหน้าบนเบราว์เซอร์ -->
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+
+    <style>
+        body {
+            font-family: 'Prompt', 'Inter', sans-serif;
+            background: linear-gradient(180deg, #f1f5f9 0%, #e2e8f0 100%);
+            -webkit-tap-highlight-color: transparent;
+        }
+        /* ทำให้วิดีโอกล้องหน้ากลับด้านซ้ายขวาเหมือนกระจกเงา */
+        .mirror-video {
+            transform: scaleX(-1);
+        }
+        /* เอฟเฟกต์เส้นสแกนใบหน้า */
+        @keyframes scanLine {
+            0% { top: 8%; opacity: 0; }
+            15% { opacity: 1; }
+            85% { opacity: 1; }
+            100% { top: 92%; opacity: 0; }
+        }
+        .scan-overlay-line {
+            position: absolute;
+            left: 8%;
+            right: 8%;
+            height: 3px;
+            background: linear-gradient(90deg, transparent, #38bdf8, #3b82f6, #38bdf8, transparent);
+            box-shadow: 0 0 16px #3b82f6, 0 0 6px #60a5fa;
+            animation: scanLine 2.4s infinite ease-in-out;
+            pointer-events: none;
+        }
+        /* กรอบเล็งมุมกล้อง */
+        .viewfinder-corner {
+            position: absolute;
+            width: 28px;
+            height: 28px;
+            border-color: rgba(255, 255, 255, 0.7);
+            pointer-events: none;
+        }
+        /* ซ่อน Scrollbar แต่ยังเลื่อนได้ */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+    </style>
+</head>
+<body class="text-slate-800 min-h-screen flex flex-col selection:bg-blue-100 selection:text-blue-700">
+
+    <!-- แถบนำทางด้านบน (Header) -->
+    <header class="bg-white/90 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-30 shadow-xs">
+        <div class="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+            <!-- โลโก้และชื่อระบบ -->
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-blue-500/20 shrink-0">
+                    <i data-lucide="scan-face" class="w-6 h-6"></i>
+                </div>
+                <div>
+                    <div class="flex items-center gap-2">
+                        <h1 class="font-bold text-base sm:text-lg text-slate-900 tracking-tight">FaceCheck AI</h1>
+                        <span class="hidden sm:inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-50 text-blue-600 border border-blue-100">Smart Kiosk</span>
+                    </div>
+                    <p class="text-[11px] sm:text-xs text-slate-500">ระบบลงเวลาเข้า-ออกด้วยใบหน้า</p>
+                </div>
+            </div>
+            
+            <!-- ปุ่มตั้งค่า & นาฬิกาเรียลไทม์ -->
+            <div class="flex items-center gap-2.5 sm:gap-4">
+                <button onclick="openSheetSettingsModal()" id="btn-sheet-status" class="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-600 transition active:scale-95" title="ตั้งค่าเชื่อมต่อ Google Sheets">
+                    <span id="sheet-dot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+                    <span class="hidden sm:inline">Google Sheet</span>
+                    <i data-lucide="settings" class="w-3.5 h-3.5"></i>
+                </button>
+                <div class="bg-slate-50 border border-slate-200/80 px-3 py-1.5 rounded-2xl text-right">
+                    <div id="live-clock" class="font-bold text-sm sm:text-lg text-blue-600 tabular-nums tracking-tight leading-none">00:00:00</div>
+                    <div id="live-date" class="text-[10px] sm:text-[11px] text-slate-500 mt-1 leading-none">กำลังโหลด...</div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- แจ้งเตือนสถานะโหลดโมเดล AI -->
+    <div id="ai-loading-banner" class="bg-gradient-to-r from-amber-50 via-yellow-50 to-amber-50 border-b border-amber-200/80 px-4 py-2 text-amber-800 text-xs sm:text-sm flex items-center justify-center gap-2">
+        <i data-lucide="loader-2" class="w-4 h-4 animate-spin text-amber-600 shrink-0"></i>
+        <span id="ai-loading-text">กำลังเตรียมระบบ AI ตรวจจับใบหน้า...</span>
+    </div>
+
+    <!-- กล่องข้อความแจ้งเตือนแบบ Custom (แทน alert) -->
+    <div id="toast-container" class="fixed top-20 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 w-11/12 max-w-md pointer-events-none"></div>
+
+    <!-- เนื้อหาหลัก (Main Content) -->
+    <main class="flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-6 pb-20 sm:pb-10">
+        
+        <!-- เมนูแท็บสลับหน้าจอแบบ Pill Navigation -->
+        <nav class="grid grid-cols-3 gap-1.5 bg-white/80 backdrop-blur-xs p-1.5 rounded-2xl shadow-xs border border-slate-200/80 mb-5">
+            <button onclick="switchTab('scan')" id="tab-btn-scan" class="tab-btn flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-blue-600 text-white shadow-sm">
+                <i data-lucide="camera" class="w-4 h-4"></i>
+                <span>สแกนลงเวลา</span>
+            </button>
+            <button onclick="switchTab('register')" id="tab-btn-register" class="tab-btn flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all text-slate-600 hover:bg-slate-100/80 hover:text-slate-900">
+                <i data-lucide="user-plus" class="w-4 h-4"></i>
+                <span>ลงทะเบียนใบหน้า</span>
+            </button>
+            <button onclick="switchTab('history')" id="tab-btn-history" class="tab-btn flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all text-slate-600 hover:bg-slate-100/80 hover:text-slate-900">
+                <i data-lucide="clipboard-list" class="w-4 h-4"></i>
+                <span>ประวัติเข้า-ออก</span>
+            </button>
+        </nav>
+
+        <!-- ==================== แท็บ 1: สแกนลงเวลา (SCAN) ==================== -->
+        <section id="view-scan" class="space-y-5">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+                
+                <!-- ฝั่งซ้าย: กรอบกล้องวิดีโอ -->
+                <div class="lg:col-span-7 bg-white p-4 sm:p-5 rounded-3xl shadow-sm border border-slate-200/90 flex flex-col">
+                    <!-- แถบควบคุมกล้องด้านบน -->
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <div class="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-full border border-slate-200/70">
+                            <span id="camera-status-dot" class="w-2.5 h-2.5 rounded-full bg-slate-400"></span>
+                            <span id="camera-status-text" class="text-xs font-semibold text-slate-600">กำลังเตรียมกล้อง...</span>
+                        </div>
+
+                        <div class="flex items-center gap-1.5">
+                            <button onclick="toggleCameraPower()" id="btn-toggle-cam-scan" class="text-xs bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/60 px-3 py-1.5 rounded-xl font-semibold flex items-center gap-1.5 transition active:scale-95" title="เปิดหรือปิดกล้อง">
+                                <i data-lucide="video-off" class="w-3.5 h-3.5"></i>
+                                <span>ปิดกล้อง</span>
+                            </button>
+                            <label class="text-xs bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/60 px-3 py-1.5 rounded-xl font-semibold flex items-center gap-1.5 transition active:scale-95 cursor-pointer" title="สแกนจากไฟล์รูปภาพแทนกล้อง">
+                                <i data-lucide="image" class="w-3.5 h-3.5"></i>
+                                <span>สแกนจากรูป</span>
+                                <input type="file" accept="image/*" onchange="handleScanFromImage(event)" class="hidden">
+                            </label>
+                            <button onclick="toggleCameraFacing()" class="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-1.5 rounded-xl font-semibold flex items-center gap-1.5 transition active:scale-95" title="สลับกล้องหน้า/หลัง">
+                                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                                <span class="hidden sm:inline">สลับกล้อง</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- กรอบแสดงภาพจากกล้อง -->
+                    <div class="relative w-full aspect-[4/3] sm:aspect-[16/11] bg-slate-950 rounded-2xl overflow-hidden flex items-center justify-center shadow-inner ring-1 ring-slate-900/10">
+                        <video id="video-scan" autoplay muted playsinline class="w-full h-full object-cover mirror-video"></video>
+                        <img id="scan-static-img" src="" class="hidden w-full h-full object-contain bg-slate-950">
+                        <canvas id="canvas-scan" class="absolute inset-0 w-full h-full pointer-events-none mirror-video"></canvas>
+                        
+                        <!-- มุมเล็งกล้อง (Viewfinder Corners) -->
+                        <div class="viewfinder-corner top-4 left-4 border-t-2 border-l-2 rounded-tl-xl"></div>
+                        <div class="viewfinder-corner top-4 right-4 border-t-2 border-r-2 rounded-tr-xl"></div>
+                        <div class="viewfinder-corner bottom-14 left-4 border-b-2 border-l-2 rounded-bl-xl"></div>
+                        <div class="viewfinder-corner bottom-14 right-4 border-b-2 border-r-2 rounded-br-xl"></div>
+
+                        <!-- เส้นสแกนอนิเมชัน -->
+                        <div id="scan-line" class="scan-overlay-line hidden"></div>
+
+                        <!-- หน้าจอแสดงเมื่อผู้ใช้กดปิดกล้อง -->
+                        <div id="camera-paused-placeholder" class="hidden absolute inset-0 bg-slate-900/95 backdrop-blur-xs flex flex-col items-center justify-center text-center p-6 z-10">
+                            <div class="w-16 h-16 rounded-2xl bg-slate-800 text-slate-400 flex items-center justify-center mb-3 shadow-lg">
+                                <i data-lucide="video-off" class="w-8 h-8"></i>
+                            </div>
+                            <p class="text-white font-semibold text-base">ปิดกล้องชั่วคราว</p>
+                            <p class="text-slate-400 text-xs mt-1 max-w-xs">กดปุ่มด้านล่างเพื่อเปิดกล้องสแกนใบหน้าอีกครั้ง</p>
+                            <button onclick="toggleCameraPower()" class="mt-4 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-2 shadow-md shadow-blue-600/30 transition active:scale-95">
+                                <i data-lucide="video" class="w-4 h-4"></i>
+                                <span>เปิดกล้องใช้งาน</span>
+                            </button>
+                        </div>
+
+                        <!-- ข้อความแจ้งเตือนเมื่อไม่มีกล้อง -->
+                        <div id="no-camera-placeholder" class="hidden absolute inset-0 bg-slate-900/95 flex flex-col items-center justify-center text-center p-6 z-10">
+                            <div class="w-14 h-14 rounded-2xl bg-slate-800 text-slate-400 flex items-center justify-center mb-3">
+                                <i data-lucide="camera-off" class="w-7 h-7"></i>
+                            </div>
+                            <p class="text-white font-semibold text-sm">ไม่พบอุปกรณ์กล้องในเครื่องนี้</p>
+                            <p class="text-slate-400 text-xs mt-1 max-w-xs">คุณยังสามารถใช้งานได้โดยกดปุ่ม <strong class="text-blue-400">"สแกนจากรูป"</strong> ด้านบน</p>
+                            <button onclick="startCamera()" class="mt-4 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition">
+                                ลองเชื่อมต่อกล้องอีกครั้ง
+                            </button>
+                        </div>
+
+                        <!-- แถบข้อความสถานะด้านล่างกล้อง -->
+                        <div id="camera-overlay-msg" class="absolute bottom-3 left-3 right-3 bg-slate-900/80 backdrop-blur-md text-white text-xs font-medium text-center py-2.5 px-3 rounded-xl border border-white/10 shadow-lg">
+                            หันใบหน้าเข้าหากล้องเพื่อระบุตัวตน
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ฝั่งขวา: ข้อมูลบุคคล & ปุ่มเข้า-ออก & บันทึกล่าสุด -->
+                <div class="lg:col-span-5 flex flex-col gap-4">
+                    
+                    <!-- การ์ดแสดงข้อมูลด้วยใบหน้า -->
+                    <div id="matched-user-card" class="bg-white p-5 rounded-3xl shadow-sm border border-slate-200/90 flex-1 flex flex-col justify-between transition-all">
+                        <div>
+                            <div class="flex items-center justify-between mb-3.5">
+                                <span class="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                                    <i data-lucide="user-check" class="w-3.5 h-3.5 text-blue-500"></i>
+                                    ข้อมูลผู้ใช้งาน
+                                </span>
+                                <span id="match-badge" class="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-500">รอการสแกน</span>
+                            </div>
+
+                            <!-- โปรไฟล์ -->
+                            <div class="flex items-center gap-4 p-3.5 rounded-2xl bg-gradient-to-br from-slate-50 to-slate-100/70 border border-slate-200/60">
+                                <img id="user-avatar-preview" src="https://placehold.co/120x120/e2e8f0/64748b?text=Face" alt="Profile" class="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-white shadow-md bg-slate-200 shrink-0">
+                                <div class="min-w-0 flex-1">
+                                    <h2 id="user-fullname" class="font-bold text-base sm:text-lg text-slate-800 truncate">ยังไม่พบข้อมูลใบหน้า</h2>
+                                    <p id="user-role" class="text-xs sm:text-sm text-slate-500 truncate mt-0.5">กรุณามองกล้องหรือสแกนจากรูป</p>
+                                    <div class="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-100 px-2.5 py-0.5 rounded-lg">
+                                        <i data-lucide="id-card" class="w-3.5 h-3.5"></i>
+                                        <span id="user-empid">รหัส: -</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- สถานะการลงเวลาวันนี้ -->
+                            <div class="mt-3.5 px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200/60 flex items-center justify-between text-xs">
+                                <span class="text-slate-500 flex items-center gap-1.5">
+                                    <i data-lucide="clock" class="w-3.5 h-3.5 text-slate-400"></i>
+                                    สถานะล่าสุดวันนี้:
+                                </span>
+                                <span id="user-today-status" class="font-semibold text-slate-700">-</span>
+                            </div>
+                        </div>
+
+                        <!-- ปุ่มลงเวลา เข้า - ออก -->
+                        <div class="grid grid-cols-2 gap-3 mt-5 pt-4 border-t border-slate-100">
+                            <button id="btn-check-in" onclick="recordAttendance('IN')" disabled class="flex flex-col items-center justify-center gap-1 py-3.5 px-3 rounded-2xl font-bold text-white bg-gradient-to-b from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700 disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed shadow-md shadow-emerald-500/20 disabled:shadow-none transition active:scale-95">
+                                <div class="flex items-center gap-1.5 text-sm sm:text-base">
+                                    <i data-lucide="log-in" class="w-5 h-5"></i>
+                                    <span>เวลาเข้า</span>
+                                </div>
+                                <span class="text-[11px] font-normal opacity-90">Check-In</span>
+                            </button>
+
+                            <button id="btn-check-out" onclick="recordAttendance('OUT')" disabled class="flex flex-col items-center justify-center gap-1 py-3.5 px-3 rounded-2xl font-bold text-white bg-gradient-to-b from-rose-500 to-rose-600 hover:from-rose-600 hover:to-rose-700 disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed shadow-md shadow-rose-500/20 disabled:shadow-none transition active:scale-95">
+                                <div class="flex items-center gap-1.5 text-sm sm:text-base">
+                                    <i data-lucide="log-out" class="w-5 h-5"></i>
+                                    <span>เวลาออก</span>
+                                </div>
+                                <span class="text-[11px] font-normal opacity-90">Check-Out</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- สรุปรายการบันทึกล่าสุด -->
+                    <div class="bg-white p-4 rounded-3xl shadow-sm border border-slate-200/90">
+                        <div class="flex items-center justify-between mb-2.5 px-1">
+                            <span class="text-xs font-bold text-slate-600 flex items-center gap-1.5">
+                                <i data-lucide="history" class="w-3.5 h-3.5 text-blue-500"></i>
+                                บันทึกล่าสุด
+                            </span>
+                            <button onclick="switchTab('history')" class="text-xs text-blue-600 font-semibold hover:text-blue-700 hover:underline">ดูทั้งหมด →</button>
+                        </div>
+                        <div id="recent-logs-mini" class="space-y-1.5 text-xs">
+                            <p class="text-slate-400 text-center py-2">ยังไม่มีประวัติการลงเวลา</p>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== แท็บ 2: ลงทะเบียนใบหน้า (REGISTER) ==================== -->
+        <section id="view-register" class="hidden">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                
+                <!-- ฝั่งซ้าย: ฟอร์มลงทะเบียน & ถ่ายภาพ -->
+                <div class="lg:col-span-7 bg-white p-5 sm:p-6 rounded-3xl shadow-sm border border-slate-200/90 space-y-4">
+                    <div class="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
+                        <div>
+                            <h2 class="text-base sm:text-lg font-bold text-slate-900">ลงทะเบียนใบหน้าพนักงานใหม่</h2>
+                            <p class="text-xs text-slate-500 mt-0.5">ถ่ายภาพจากกล้อง หรืออัปโหลดรูปหน้าตรงที่เห็นชัดเจน</p>
+                        </div>
+                        <button type="button" onclick="toggleCameraPower()" id="btn-toggle-cam-reg" class="text-xs bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/60 px-3 py-1.5 rounded-xl font-semibold flex items-center gap-1.5 transition active:scale-95 shrink-0">
+                            <i data-lucide="video-off" class="w-3.5 h-3.5"></i>
+                            <span>ปิดกล้อง</span>
+                        </button>
+                    </div>
+
+                    <!-- กล้องสำหรับถ่ายรูปลงทะเบียน -->
+                    <div class="relative w-full aspect-[4/3] bg-slate-950 rounded-2xl overflow-hidden flex items-center justify-center shadow-inner">
+                        <video id="video-reg" autoplay muted playsinline class="w-full h-full object-cover mirror-video"></video>
+                        <img id="reg-preview-img" src="" class="hidden w-full h-full object-contain bg-slate-900">
+                        
+                        <div id="reg-paused-placeholder" class="hidden absolute inset-0 bg-slate-900/95 flex flex-col items-center justify-center text-center p-6 z-10">
+                            <div class="w-14 h-14 rounded-2xl bg-slate-800 text-slate-400 flex items-center justify-center mb-2.5">
+                                <i data-lucide="video-off" class="w-7 h-7"></i>
+                            </div>
+                            <p class="text-white font-semibold text-sm">กล้องปิดอยู่</p>
+                            <p class="text-slate-400 text-xs mt-1">สามารถกดเปิดกล้อง หรือใช้วิธีอัปโหลดรูปภาพด้านล่างได้</p>
+                            <button type="button" onclick="toggleCameraPower()" class="mt-3.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1.5 transition">
+                                <i data-lucide="video" class="w-3.5 h-3.5"></i>
+                                <span>เปิดกล้อง</span>
+                            </button>
+                        </div>
+
+                        <div id="reg-guide" class="absolute inset-0 pointer-events-none flex items-center justify-center">
+                            <div class="w-44 h-56 sm:w-48 sm:h-60 border-2 border-dashed border-blue-400/80 rounded-[2.5rem] shadow-[0_0_0_9999px_rgba(15,23,42,0.25)]"></div>
+                        </div>
+                    </div>
+
+                    <!-- ปุ่มถ่ายภาพ / อัปโหลดรูป / ถ่ายใหม่ -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button type="button" id="btn-capture-face" onclick="captureFaceForRegister()" class="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 px-4 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-sm shadow-blue-500/20">
+                            <i data-lucide="camera" class="w-4 h-4"></i>
+                            <span>ถ่ายภาพจากกล้อง</span>
+                        </button>
+                        <label id="btn-upload-face" class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold py-3 px-4 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer">
+                            <i data-lucide="image-plus" class="w-4 h-4"></i>
+                            <span>อัปโหลดรูปภาพ</span>
+                            <input type="file" id="reg-image-upload" accept="image/*" onchange="handleImageUploadForRegister(event)" class="hidden">
+                        </label>
+                        <button type="button" id="btn-retake-face" onclick="retakeFaceForRegister()" class="hidden sm:col-span-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 font-semibold py-2.5 px-4 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 transition">
+                            <i data-lucide="rotate-ccw" class="w-4 h-4"></i>
+                            <span>เปลี่ยนรูปภาพ / ถ่ายใหม่</span>
+                        </button>
+                    </div>
+
+                    <!-- ฟอร์มกรอกข้อมูล -->
+                    <form id="register-form" onsubmit="saveNewUser(event)" class="space-y-3.5 pt-3 border-t border-slate-100">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-700 mb-1.5">รหัสพนักงาน / รหัสประจำตัว *</label>
+                                <input type="text" id="reg-empid" required placeholder="เช่น EMP-001" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-slate-700 mb-1.5">ตำแหน่ง / แผนก *</label>
+                                <input type="text" id="reg-role" required placeholder="เช่น ฝ่ายบุคคล / บัญชี" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-700 mb-1.5">ชื่อ - นามสกุล *</label>
+                            <input type="text" id="reg-name" required placeholder="เช่น สมชาย ใจดี" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 transition">
+                        </div>
+
+                        <button type="submit" id="btn-save-user" class="w-full bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-bold py-3.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2 transition active:scale-95 shadow-md shadow-emerald-500/20 mt-2">
+                            <i data-lucide="save" class="w-4 h-4"></i>
+                            <span>บันทึกข้อมูลใบหน้าเข้าระบบ</span>
+                        </button>
+                    </form>
+                </div>
+
+                <!-- ฝั่งขวา: รายชื่อผู้ที่ลงทะเบียนแล้ว -->
+                <div class="lg:col-span-5 bg-white p-5 rounded-3xl shadow-sm border border-slate-200/90 flex flex-col">
+                    <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-100">
+                        <div>
+                            <h3 class="text-base font-bold text-slate-900">รายชื่อในระบบ</h3>
+                            <p class="text-xs text-slate-500">ลงทะเบียนแล้ว <span id="user-count" class="font-bold text-blue-600">0</span> คน</p>
+                        </div>
+                        <div class="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                            <i data-lucide="users" class="w-4 h-4"></i>
+                        </div>
+                    </div>
+
+                    <div id="registered-users-list" class="space-y-2.5 overflow-y-auto max-h-[540px] pr-1 flex-1">
+                        <!-- รายชื่อจะถูกเติมด้วย JS -->
+                    </div>
+                </div>
+
+            </div>
+        </section>
+
+        <!-- ==================== แท็บ 3: ประวัติเวลาเข้า-ออก (HISTORY) ==================== -->
+        <section id="view-history" class="hidden space-y-4">
+            <div class="bg-white p-5 sm:p-6 rounded-3xl shadow-sm border border-slate-200/90">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                    <div>
+                        <h2 class="text-base sm:text-lg font-bold text-slate-900">ประวัติการลงเวลาเข้า-ออก</h2>
+                        <p class="text-xs text-slate-500">รายการบันทึกทั้งหมด พร้อมสถานะการซิงค์ Google Sheets</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button onclick="openSheetSettingsModal()" class="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/60 font-semibold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition">
+                            <i data-lucide="sheet" class="w-4 h-4"></i>
+                            <span>ตั้งค่า Sheet</span>
+                        </button>
+                        <button onclick="exportCSV()" class="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/60 font-semibold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition">
+                            <i data-lucide="download" class="w-4 h-4"></i>
+                            <span>ส่งออก CSV</span>
+                        </button>
+                        <button onclick="confirmClearHistory()" class="bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/60 font-semibold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                            <span>ล้างประวัติ</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- ตัวกรองวันที่ -->
+                <div class="my-4 flex flex-wrap items-center gap-2">
+                    <div class="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl">
+                        <i data-lucide="calendar" class="w-4 h-4 text-slate-400"></i>
+                        <input type="date" id="filter-date" onchange="renderHistoryTable()" class="bg-transparent text-xs sm:text-sm text-slate-700 focus:outline-none">
+                    </div>
+                    <button onclick="resetDateFilter()" class="text-xs font-semibold text-slate-600 hover:text-slate-900 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 transition">แสดงทั้งหมด</button>
+                </div>
+
+                <!-- รายการประวัติ -->
+                <div id="history-list-container" class="space-y-2.5">
+                    <!-- รายการจะถูกสร้างด้วย JS -->
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Modal ยืนยันการลบข้อมูล (แทน confirm()) -->
+    <div id="confirm-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-sm w-full p-6 shadow-2xl space-y-4">
+            <div class="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+                <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+            </div>
+            <div class="text-center">
+                <h3 id="confirm-modal-title" class="text-lg font-bold text-slate-900">ยืนยันการดำเนินการ</h3>
+                <p id="confirm-modal-desc" class="text-xs sm:text-sm text-slate-500 mt-1">คุณต้องการลบข้อมูลนี้ใช่หรือไม่?</p>
+            </div>
+            <div class="grid grid-cols-2 gap-3 pt-2">
+                <button onclick="closeConfirmModal()" class="py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-sm transition">ยกเลิก</button>
+                <button id="confirm-modal-yes" class="py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold text-sm transition">ยืนยันลบ</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal ตั้งค่าเชื่อมต่อ Google Sheets -->
+    <div id="sheet-modal" class="hidden fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <div class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center">
+                        <i data-lucide="sheet" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-base font-bold text-slate-900">เชื่อมต่อ Google Sheets</h3>
+                        <p id="sheet-connection-info" class="text-xs text-slate-500">ยังไม่ได้เชื่อมต่อ</p>
+                    </div>
+                </div>
+                <button onclick="closeSheetSettingsModal()" class="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+
+            <div class="space-y-2">
+                <label class="block text-xs font-semibold text-slate-700">Google Apps Script Web App URL</label>
+                <input type="url" id="google-sheet-url-input" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-300 text-xs sm:text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+                <p class="text-[11px] text-slate-400 leading-relaxed">
+                    หากรันหน้าเว็บนี้ผ่าน Google Apps Script โดยตรง ระบบจะซิงค์ข้อมูลอัตโนมัติโดยไม่ต้องกรอก URL
+                </p>
+            </div>
+
+            <div class="flex flex-col sm:flex-row gap-2 pt-2">
+                <button type="button" onclick="testGoogleSheetConnection()" class="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs flex items-center justify-center gap-1.5 transition">
+                    <i data-lucide="send" class="w-3.5 h-3.5"></i>
+                    <span>ทดสอบส่งข้อมูล</span>
+                </button>
+                <button type="button" onclick="saveGoogleSheetUrl()" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition">
+                    <i data-lucide="check" class="w-3.5 h-3.5"></i>
+                    <span>บันทึกการตั้งค่า</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ==========================================
+        // 1. ตัวแปรสถานะของระบบ (Global State)
+        // ==========================================
+        const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
+        let isModelLoaded = false;
+        let currentStream = null;
+        let isCameraOn = false;
+        let facingMode = 'user'; // 'user' = กล้องหน้า, 'environment' = กล้องหลัง
+        let activeTab = 'scan';
+        let detectionInterval = null;
+        let faceMatcher = null;
+        let currentMatchedUser = null;
+        let lastMatchedTime = 0;
+
+        // ข้อมูลสำหรับหน้าลงทะเบียน
+        let capturedDescriptor = null;
+        let capturedImageDataUrl = null;
+
+        // โหลดข้อมูลจาก LocalStorage
+        let registeredUsers = JSON.parse(localStorage.getItem('face_users_v1') || '[]');
+        let attendanceLogs = JSON.parse(localStorage.getItem('face_logs_v1') || '[]');
+        let googleSheetWebhookUrl = localStorage.getItem('face_gsheet_url_v1') || '';
+        const isGoogleAppsScript = (typeof google !== 'undefined' && google.script && google.script.run);
+
+        // ==========================================
+        // 2. เริ่มต้นระบบ (Initialization & Clock & AI)
+        // ==========================================
+        function startClock() {
+            function update() {
+                const now = new Date();
+                const clockEl = document.getElementById('live-clock');
+                const dateEl = document.getElementById('live-date');
+                if (clockEl) clockEl.textContent = now.toLocaleTimeString('th-TH', { hour12: false });
+                if (dateEl) dateEl.textContent = now.toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+            }
+            update();
+            setInterval(update, 1000);
+        }
+
+        async function loadAIModels() {
+            const banner = document.getElementById('ai-loading-banner');
+            const bannerText = document.getElementById('ai-loading-text');
+            try {
+                await Promise.all([
+                    faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+                    faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+                    faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+                ]);
+                isModelLoaded = true;
+                buildFaceMatcher();
+                if (banner) {
+                    banner.className = 'bg-emerald-50 border-b border-emerald-200 px-4 py-1.5 text-emerald-700 text-xs flex items-center justify-center gap-1.5 transition-all';
+                    banner.innerHTML = `<i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-emerald-600"></i> <span>ระบบ AI พร้อมสแกนใบหน้าแล้ว</span>`;
+                    lucide.createIcons();
+                    setTimeout(() => banner.classList.add('hidden'), 2500);
+                }
+            } catch (err) {
+                console.error('AI Model Load Error:', err);
+                if (bannerText) bannerText.textContent = 'โหลดโมเดล AI ไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ตแล้วรีเฟรชหน้าเว็บ';
+            }
+        }
+
+        function buildFaceMatcher() {
+            if (!isModelLoaded || registeredUsers.length === 0) {
+                faceMatcher = null;
+                return;
+            }
+            try {
+                const labeledDescriptors = registeredUsers
+                    .filter(u => Array.isArray(u.descriptor) && u.descriptor.length === 128)
+                    .map(u => new faceapi.LabeledFaceDescriptors(u.id, [new Float32Array(u.descriptor)]));
+                if (labeledDescriptors.length > 0) {
+                    faceMatcher = new faceapi.FaceMatcher(labeledDescriptors, 0.52);
+                } else {
+                    faceMatcher = null;
+                }
+            } catch (e) {
+                console.error('FaceMatcher Error:', e);
+                faceMatcher = null;
+            }
+        }
+
+        function syncUsersFromGoogleSheet() {
+            if (!isGoogleAppsScript) return;
+            google.script.run
+                .withSuccessHandler((cloudUsers) => {
+                    if (Array.isArray(cloudUsers)) {
+                        registeredUsers = cloudUsers;
+                        localStorage.setItem('face_users_v1', JSON.stringify(registeredUsers));
+                        buildFaceMatcher();
+                        renderRegisteredUsers();
+                    }
+                })
+                .withFailureHandler((err) => console.error('Sync Users Error:', err))
+                .getRegisteredUsersFromSheet();
+        }
+
+        window.onload = async function () {
+            lucide.createIcons();
+            startClock();
+            updateSheetStatusUI();
+            renderRegisteredUsers();
+            renderMiniLogs();
+            renderHistoryTable();
+            syncUsersFromGoogleSheet();
+            await loadAIModels();
+            await startCamera();
+        };
+
+        // ==========================================
+        // 3. การจัดการกล้อง (รองรับมือถือ & สลับกล้อง & เปิด-ปิดกล้อง)
+        // ==========================================
+        function updateCameraToggleButtons(active) {
+            const btnScan = document.getElementById('btn-toggle-cam-scan');
+            const btnReg = document.getElementById('btn-toggle-cam-reg');
+            const buttons = [btnScan, btnReg].filter(Boolean);
+
+            buttons.forEach(btn => {
+                if (active) {
+                    btn.className = 'text-xs bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/60 px-3 py-1.5 rounded-xl font-semibold flex items-center gap-1.5 transition active:scale-95 shrink-0';
+                    btn.innerHTML = `<i data-lucide="video-off" class="w-3.5 h-3.5"></i> <span>ปิดกล้อง</span>`;
+                } else {
+                    btn.className = 'text-xs bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/60 px-3 py-1.5 rounded-xl font-semibold flex items-center gap-1.5 transition active:scale-95 shrink-0';
+                    btn.innerHTML = `<i data-lucide="video" class="w-3.5 h-3.5"></i> <span>เปิดกล้อง</span>`;
+                }
+            });
+            lucide.createIcons();
+        }
+
+        async function toggleCameraPower() {
+            if (isCameraOn) {
+                stopCamera(true);
+                showToast('ปิดกล้องเรียบร้อยแล้ว', 'info');
+            } else {
+                await startCamera();
+                if (isCameraOn) {
+                    showToast('เปิดกล้องเรียบร้อยแล้ว', 'success');
+                }
+            }
+        }
+
+        function stopCamera(isManualPause = false) {
+            isCameraOn = false;
+            if (detectionInterval) {
+                clearInterval(detectionInterval);
+                detectionInterval = null;
+            }
+            if (currentStream) {
+                currentStream.getTracks().forEach(track => track.stop());
+                currentStream = null;
+            }
+
+            const videoScan = document.getElementById('video-scan');
+            const videoReg = document.getElementById('video-reg');
+            if (videoScan) videoScan.srcObject = null;
+            if (videoReg) videoReg.srcObject = null;
+
+            const canvas = document.getElementById('canvas-scan');
+            if (canvas) {
+                const ctx = canvas.getContext('2d');
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+            }
+
+            const scanLine = document.getElementById('scan-line');
+            if (scanLine) scanLine.classList.add('hidden');
+
+            updateCameraToggleButtons(false);
+
+            if (isManualPause) {
+                const statusDot = document.getElementById('camera-status-dot');
+                const statusText = document.getElementById('camera-status-text');
+                const pausedScan = document.getElementById('camera-paused-placeholder');
+                const pausedReg = document.getElementById('reg-paused-placeholder');
+
+                if (statusDot) statusDot.className = 'w-2.5 h-2.5 rounded-full bg-slate-400';
+                if (statusText) statusText.textContent = 'กล้องปิดอยู่';
+                if (activeTab === 'scan' && pausedScan) pausedScan.classList.remove('hidden');
+                if (activeTab === 'register' && pausedReg) pausedReg.classList.remove('hidden');
+                lucide.createIcons();
+            }
+        }
+
+        async function toggleCameraFacing() {
+            facingMode = facingMode === 'user' ? 'environment' : 'user';
+            showToast(facingMode === 'user' ? 'สลับเป็นกล้องหน้า' : 'สลับเป็นกล้องหลัง', 'info');
+            await startCamera();
+        }
+
+        async function startCamera() {
+            stopCamera(false);
+            const videoEl = activeTab === 'scan' ? document.getElementById('video-scan') : document.getElementById('video-reg');
+            const statusDot = document.getElementById('camera-status-dot');
+            const statusText = document.getElementById('camera-status-text');
+            const noCamBox = document.getElementById('no-camera-placeholder');
+            const pausedScan = document.getElementById('camera-paused-placeholder');
+            const pausedReg = document.getElementById('reg-paused-placeholder');
+            const staticScanImg = document.getElementById('scan-static-img');
+
+            if (noCamBox) noCamBox.classList.add('hidden');
+            if (pausedScan) pausedScan.classList.add('hidden');
+            if (pausedReg) pausedReg.classList.add('hidden');
+            if (staticScanImg) staticScanImg.classList.add('hidden');
+            if (videoEl) videoEl.classList.remove('hidden');
+
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                handleCameraUnavailable('เบราว์เซอร์ไม่รองรับการใช้งานกล้อง (กรุณาเปิดผ่าน HTTPS)');
+                return;
+            }
+
+            try {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const videoDevices = devices.filter(d => d.kind === 'videoinput');
+                if (videoDevices.length === 0) {
+                    handleCameraUnavailable('ไม่พบอุปกรณ์กล้องในเครื่องนี้');
+                    return;
+                }
+
+                try {
+                    currentStream = await navigator.mediaDevices.getUserMedia({
+                        video: {
+                            facingMode: facingMode,
+                            width: { ideal: 640 },
+                            height: { ideal: 480 }
+                        },
+                        audio: false
+                    });
+                } catch (firstErr) {
+                    currentStream = await navigator.mediaDevices.getUserMedia({
+                        video: true,
+                        audio: false
+                    });
+                }
+
+                videoEl.srcObject = currentStream;
+
+                if (facingMode === 'user') {
+                    videoEl.classList.add('mirror-video');
+                    if (activeTab === 'scan') document.getElementById('canvas-scan').classList.add('mirror-video');
+                } else {
+                    videoEl.classList.remove('mirror-video');
+                    if (activeTab === 'scan') document.getElementById('canvas-scan').classList.remove('mirror-video');
+                }
+
+                videoEl.onloadedmetadata = () => {
+                    videoEl.play();
+                    isCameraOn = true;
+                    updateCameraToggleButtons(true);
+                    if (statusDot) {
+                        statusDot.className = 'w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse';
+                        statusText.textContent = facingMode === 'user' ? 'กล้องหน้าพร้อมใช้งาน' : 'กล้องหลังพร้อมใช้งาน';
+                    }
+                    if (activeTab === 'scan') {
+                        document.getElementById('scan-line').classList.remove('hidden');
+                        startFaceDetectionLoop();
+                    }
+                };
+            } catch (err) {
+                const reason = err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError'
+                    ? 'ไม่พบอุปกรณ์กล้องในเครื่องนี้'
+                    : err.name === 'NotAllowedError'
+                    ? 'ไม่ได้รับอนุญาตให้เข้าถึงกล้อง'
+                    : 'ไม่สามารถเชื่อมต่อกล้องได้';
+                handleCameraUnavailable(reason);
+            }
+        }
+
+        function handleCameraUnavailable(reasonText) {
+            const statusDot = document.getElementById('camera-status-dot');
+            const statusText = document.getElementById('camera-status-text');
+            const noCamBox = document.getElementById('no-camera-placeholder');
+            const scanLine = document.getElementById('scan-line');
+
+            if (statusDot) statusDot.className = 'w-2.5 h-2.5 rounded-full bg-amber-500';
+            if (statusText) statusText.textContent = reasonText;
+            if (scanLine) scanLine.classList.add('hidden');
+            if (activeTab === 'scan' && noCamBox) {
+                noCamBox.classList.remove('hidden');
+                lucide.createIcons();
+            }
+        }
+
+        // ==========================================
+        // 4. ระบบตรวจจับและแสดงข้อมูลด้วยใบหน้าแบบเรียลไทม์
+        // ==========================================
+        function startFaceDetectionLoop() {
+            const video = document.getElementById('video-scan');
+            const canvas = document.getElementById('canvas-scan');
+            const overlayMsg = document.getElementById('camera-overlay-msg');
+
+            if (detectionInterval) clearInterval(detectionInterval);
+
+            detectionInterval = setInterval(async () => {
+                if (!isModelLoaded || activeTab !== 'scan' || video.paused || video.ended) return;
+
+                const displaySize = { width: video.clientWidth, height: video.clientHeight };
+                if (displaySize.width === 0 || displaySize.height === 0) return;
+
+                faceapi.matchDimensions(canvas, displaySize);
+
+                try {
+                    const detections = await faceapi
+                        .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 }))
+                        .withFaceLandmarks()
+                        .withFaceDescriptors();
+
+                    const resizedDetections = faceapi.resizeResults(detections, displaySize);
+                    const ctx = canvas.getContext('2d');
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                    if (resizedDetections.length > 0) {
+                        const det = resizedDetections[0];
+                        const box = det.detection.box;
+
+                        ctx.strokeStyle = '#3b82f6';
+                        ctx.lineWidth = 3;
+                        ctx.beginPath();
+                        ctx.roundRect(box.x, box.y, box.width, box.height, 14);
+                        ctx.stroke();
+
+                        if (faceMatcher) {
+                            const bestMatch = faceMatcher.findBestMatch(det.descriptor);
+                            if (bestMatch.label !== 'unknown') {
+                                const user = registeredUsers.find(u => u.id === bestMatch.label);
+                                if (user) {
+                                    ctx.strokeStyle = '#10b981';
+                                    ctx.stroke();
+                                    overlayMsg.textContent = `ยืนยันตัวตน: ${user.name}`;
+                                    overlayMsg.className = 'absolute bottom-3 left-3 right-3 bg-emerald-600/95 backdrop-blur-md text-white text-xs font-semibold text-center py-2.5 px-3 rounded-xl border border-emerald-400/30 shadow-lg';
+                                    setMatchedUserUI(user);
+                                    return;
+                                }
+                            }
+                        }
+
+                        overlayMsg.textContent = registeredUsers.length === 0
+                            ? 'ยังไม่มีข้อมูลใบหน้าในระบบ กรุณาลงทะเบียนก่อน'
+                            : 'ไม่พบข้อมูลใบหน้านี้ในระบบ';
+                        overlayMsg.className = 'absolute bottom-3 left-3 right-3 bg-amber-600/95 backdrop-blur-md text-white text-xs font-semibold text-center py-2.5 px-3 rounded-xl border border-amber-400/30 shadow-lg';
+                        clearMatchedUserUI('ไม่พบข้อมูลใบหน้าในระบบ', 'กรุณาลงทะเบียนใบหน้าก่อนใช้งาน');
+                    } else {
+                        overlayMsg.textContent = 'หันใบหน้าเข้าหากล้องเพื่อระบุตัวตน';
+                        overlayMsg.className = 'absolute bottom-3 left-3 right-3 bg-slate-900/80 backdrop-blur-md text-white text-xs font-medium text-center py-2.5 px-3 rounded-xl border border-white/10 shadow-lg';
+                        if (Date.now() - lastMatchedTime > 2500) {
+                            clearMatchedUserUI('ยังไม่พบข้อมูลใบหน้า', 'กรุณามองกล้องหรือสแกนจากรูป');
+                        }
+                    }
+                } catch (e) {
+                    // ข้ามเฟรมหากประมวลผลไม่ทัน
+                }
+            }, 400);
+        }
+
+        function setMatchedUserUI(user) {
+            currentMatchedUser = user;
+            lastMatchedTime = Date.now();
+
+            document.getElementById('user-avatar-preview').src = user.avatar;
+            document.getElementById('user-fullname').textContent = user.name;
+            document.getElementById('user-role').textContent = user.role;
+            document.getElementById('user-empid').textContent = `รหัส: ${user.empId}`;
+
+            const badge = document.getElementById('match-badge');
+            badge.textContent = 'ยืนยันตัวตนแล้ว';
+            badge.className = 'px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-700';
+
+            const todayIso = new Date().toISOString().split('T')[0];
+            const todayLogs = attendanceLogs.filter(l => l.userId === user.id && l.isoDate === todayIso);
+            const statusEl = document.getElementById('user-today-status');
+            if (todayLogs.length > 0) {
+                const latest = todayLogs[0];
+                statusEl.textContent = `${latest.type === 'IN' ? 'เข้างาน' : 'ออกงาน'} เวลา ${latest.timeStr} น.`;
+                statusEl.className = `font-semibold ${latest.type === 'IN' ? 'text-emerald-600' : 'text-rose-600'}`;
+            } else {
+                statusEl.textContent = 'ยังไม่ได้ลงเวลาวันนี้';
+                statusEl.className = 'font-semibold text-slate-500';
+            }
+
+            document.getElementById('btn-check-in').disabled = false;
+            document.getElementById('btn-check-out').disabled = false;
+        }
+
+        function clearMatchedUserUI(titleText, subText) {
+            currentMatchedUser = null;
+            document.getElementById('user-avatar-preview').src = 'https://placehold.co/120x120/e2e8f0/64748b?text=Face';
+            document.getElementById('user-fullname').textContent = titleText;
+            document.getElementById('user-role').textContent = subText;
+            document.getElementById('user-empid').textContent = 'รหัส: -';
+            document.getElementById('user-today-status').textContent = '-';
+            document.getElementById('user-today-status').className = 'font-semibold text-slate-700';
+
+            const badge = document.getElementById('match-badge');
+            badge.textContent = 'รอการสแกน';
+            badge.className = 'px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-500';
+
+            document.getElementById('btn-check-in').disabled = true;
+            document.getElementById('btn-check-out').disabled = true;
+        }
+
+        // ==========================================
+        // 5. บันทึกเวลาเข้า - ออก (Check-In / Check-Out)
+        // ==========================================
+        async function recordAttendance(type) {
+            if (!currentMatchedUser) {
+                showToast('กรุณาสแกนใบหน้าเพื่อยืนยันตัวตนก่อนลงเวลา', 'error');
+                return;
+            }
+
+            const now = new Date();
+            const newLog = {
+                id: 'LOG-' + Date.now(),
+                userId: currentMatchedUser.id,
+                empId: currentMatchedUser.empId,
+                name: currentMatchedUser.name,
+                role: currentMatchedUser.role,
+                avatar: currentMatchedUser.avatar,
+                type: type,
+                dateStr: now.toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: 'numeric' }),
+                isoDate: now.toISOString().split('T')[0],
+                timeStr: now.toLocaleTimeString('th-TH', { hour12: false }),
+                synced: false
+            };
+
+            attendanceLogs.unshift(newLog);
+            localStorage.setItem('face_logs_v1', JSON.stringify(attendanceLogs));
+
+            setMatchedUserUI(currentMatchedUser);
+            renderMiniLogs();
+            renderHistoryTable();
+
+            const actionLabel = type === 'IN' ? 'เข้างาน (Check-In)' : 'ออกงาน (Check-Out)';
+            showToast(`บันทึกเวลา${actionLabel} ของคุณ ${newLog.name} เวลา ${newLog.timeStr} น. สำเร็จ!`, 'success');
+
+            if (isGoogleAppsScript || googleSheetWebhookUrl) {
+                await sendToGoogleSheet(newLog);
+            }
+        }
+
+        // ==========================================
+        // 6. การลงทะเบียนใบหน้าใหม่ (ถ่ายภาพ & อัปโหลดรูปภาพ)
+        // ==========================================
+        async function captureFaceForRegister() {
+            if (!isModelLoaded) {
+                showToast('กรุณารอสักครู่ โมเดล AI กำลังโหลด...', 'error');
+                return;
+            }
+
+            const video = document.getElementById('video-reg');
+            if (!video.srcObject) {
+                showToast('ไม่พบสัญญาณกล้อง กรุณาเปิดกล้องหรือใช้ปุ่ม "อัปโหลดรูปภาพ" แทน', 'error');
+                return;
+            }
+
+            const btn = document.getElementById('btn-capture-face');
+            btn.disabled = true;
+            btn.innerHTML = `<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> <span>กำลังวิเคราะห์...</span>`;
+            lucide.createIcons();
+
+            try {
+                const detection = await faceapi
+                    .detectSingleFace(video, new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 }))
+                    .withFaceLandmarks()
+                    .withFaceDescriptor();
+
+                if (!detection) {
+                    showToast('ไม่พบใบหน้าในกล้อง กรุณาขยับใบหน้าให้อยู่ในกรอบและมีแสงสว่างเพียงพอ', 'error');
+                    return;
+                }
+
+                const tempCanvas = document.createElement('canvas');
+                tempCanvas.width = 240;
+                tempCanvas.height = 240;
+                const ctx = tempCanvas.getContext('2d');
+                if (facingMode === 'user') {
+                    ctx.translate(tempCanvas.width, 0);
+                    ctx.scale(-1, 1);
+                }
+                const minSide = Math.min(video.videoWidth, video.videoHeight);
+                const sx = (video.videoWidth - minSide) / 2;
+                const sy = (video.videoHeight - minSide) / 2;
+                ctx.drawImage(video, sx, sy, minSide, minSide, 0, 0, 240, 240);
+
+                capturedImageDataUrl = tempCanvas.toDataURL('image/jpeg', 0.85);
+                capturedDescriptor = Array.from(detection.descriptor);
+
+                showRegisterPreviewImage(capturedImageDataUrl);
+                showToast('บันทึกโครงสร้างใบหน้าสำเร็จ กรุณากรอกข้อมูลด้านล่าง', 'success');
+            } catch (err) {
+                console.error(err);
+                showToast('เกิดข้อผิดพลาดในการถ่ายภาพใบหน้า', 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = `<i data-lucide="camera" class="w-4 h-4"></i> <span>ถ่ายภาพจากกล้อง</span>`;
+                lucide.createIcons();
+            }
+        }
+
+        async function handleImageUploadForRegister(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            if (!isModelLoaded) {
+                showToast('กรุณารอสักครู่ โมเดล AI กำลังโหลด...', 'error');
+                event.target.value = '';
+                return;
+            }
+
+            showToast('กำลังวิเคราะห์ใบหน้าจากรูปภาพ...', 'info');
+
+            try {
+                const img = await faceapi.bufferToImage(file);
+                const detection = await faceapi
+                    .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.45 }))
+                    .withFaceLandmarks()
+                    .withFaceDescriptor();
+
+                if (!detection) {
+                    showToast('ไม่พบใบหน้าในรูปภาพนี้ กรุณาเลือกรูปที่เห็นใบหน้าชัดเจน', 'error');
+                    event.target.value = '';
+                    return;
+                }
+
+                const tempCanvas = document.createElement('canvas');
+                tempCanvas.width = 240;
+                tempCanvas.height = 240;
+                const ctx = tempCanvas.getContext('2d');
+                const minSide = Math.min(img.width, img.height);
+                const sx = (img.width - minSide) / 2;
+                const sy = (img.height - minSide) / 2;
+                ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, 240, 240);
+
+                capturedImageDataUrl = tempCanvas.toDataURL('image/jpeg', 0.85);
+                capturedDescriptor = Array.from(detection.descriptor);
+
+                showRegisterPreviewImage(capturedImageDataUrl);
+                showToast('วิเคราะห์ใบหน้าจากรูปภาพสำเร็จ! กรุณากรอกข้อมูลด้านล่าง', 'success');
+            } catch (err) {
+                console.error(err);
+                showToast('ไม่สามารถอ่านไฟล์รูปภาพนี้ได้', 'error');
+            } finally {
+                event.target.value = '';
+            }
+        }
+
+        async function handleScanFromImage(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            if (!isModelLoaded) {
+                showToast('กรุณารอสักครู่ โมเดล AI กำลังโหลด...', 'error');
+                event.target.value = '';
+                return;
+            }
+
+            stopCamera();
+            const noCamBox = document.getElementById('no-camera-placeholder');
+            const pausedBox = document.getElementById('camera-paused-placeholder');
+            const videoEl = document.getElementById('video-scan');
+            const staticImg = document.getElementById('scan-static-img');
+            const overlayMsg = document.getElementById('camera-overlay-msg');
+
+            if (noCamBox) noCamBox.classList.add('hidden');
+            if (pausedBox) pausedBox.classList.add('hidden');
+            videoEl.classList.add('hidden');
+            staticImg.classList.remove('hidden');
+
+            try {
+                const img = await faceapi.bufferToImage(file);
+                staticImg.src = img.src;
+
+                const detection = await faceapi
+                    .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.45 }))
+                    .withFaceLandmarks()
+                    .withFaceDescriptor();
+
+                if (!detection) {
+                    overlayMsg.textContent = 'ไม่พบใบหน้าในรูปภาพนี้';
+                    overlayMsg.className = 'absolute bottom-3 left-3 right-3 bg-rose-600/95 backdrop-blur-md text-white text-xs font-semibold text-center py-2.5 px-3 rounded-xl';
+                    clearMatchedUserUI('ไม่พบใบหน้าในรูปภาพ', 'กรุณาเลือกรูปภาพที่เห็นใบหน้าชัดเจน');
+                    return;
+                }
+
+                if (faceMatcher) {
+                    const bestMatch = faceMatcher.findBestMatch(detection.descriptor);
+                    if (bestMatch.label !== 'unknown') {
+                        const user = registeredUsers.find(u => u.id === bestMatch.label);
+                        if (user) {
+                            overlayMsg.textContent = `ยืนยันตัวตน: ${user.name}`;
+                            overlayMsg.className = 'absolute bottom-3 left-3 right-3 bg-emerald-600/95 backdrop-blur-md text-white text-xs font-semibold text-center py-2.5 px-3 rounded-xl';
+                            setMatchedUserUI(user);
+                            showToast(`ยืนยันตัวตนสำเร็จ: ${user.name}`, 'success');
+                            return;
+                        }
+                    }
+                }
+
+                overlayMsg.textContent = 'ไม่พบข้อมูลใบหน้านี้ในระบบ กรุณาลงทะเบียนก่อน';
+                overlayMsg.className = 'absolute bottom-3 left-3 right-3 bg-amber-600/95 backdrop-blur-md text-white text-xs font-semibold text-center py-2.5 px-3 rounded-xl';
+                clearMatchedUserUI('ไม่พบข้อมูลใบหน้าในระบบ', 'กรุณาไปที่แท็บ "ลงทะเบียนใบหน้า" เพื่อเพิ่มข้อมูล');
+            } catch (err) {
+                showToast('ไม่สามารถวิเคราะห์รูปภาพได้', 'error');
+            } finally {
+                event.target.value = '';
+            }
+        }
+
+        function showRegisterPreviewImage(dataUrl) {
+            const previewImg = document.getElementById('reg-preview-img');
+            previewImg.src = dataUrl;
+            previewImg.classList.remove('hidden');
+            document.getElementById('video-reg').classList.add('hidden');
+            document.getElementById('reg-guide').classList.add('hidden');
+            document.getElementById('reg-paused-placeholder').classList.add('hidden');
+
+            document.getElementById('btn-capture-face').classList.add('hidden');
+            document.getElementById('btn-upload-face').classList.add('hidden');
+            document.getElementById('btn-retake-face').classList.remove('hidden');
+        }
+
+        function retakeFaceForRegister() {
+            capturedDescriptor = null;
+            capturedImageDataUrl = null;
+            document.getElementById('reg-preview-img').classList.add('hidden');
+            document.getElementById('video-reg').classList.remove('hidden');
+            document.getElementById('reg-guide').classList.remove('hidden');
+            document.getElementById('btn-capture-face').classList.remove('hidden');
+            document.getElementById('btn-upload-face').classList.remove('hidden');
+            document.getElementById('btn-retake-face').classList.add('hidden');
+            const fileInput = document.getElementById('reg-image-upload');
+            if (fileInput) fileInput.value = '';
+        }
+
+        function saveNewUser(e) {
+            e.preventDefault();
+            if (!capturedDescriptor || !capturedImageDataUrl) {
+                showToast('กรุณาถ่ายภาพหรืออัปโหลดรูปใบหน้าก่อนบันทึกข้อมูล', 'error');
+                return;
+            }
+
+            const empId = document.getElementById('reg-empid').value.trim();
+            const name = document.getElementById('reg-name').value.trim();
+            const role = document.getElementById('reg-role').value.trim();
+
+            const newUser = {
+                id: 'USR-' + Date.now(),
+                empId,
+                name,
+                role,
+                avatar: capturedImageDataUrl,
+                descriptor: capturedDescriptor,
+                createdAt: new Date().toISOString()
+            };
+
+            registeredUsers.push(newUser);
+            localStorage.setItem('face_users_v1', JSON.stringify(registeredUsers));
+
+            if (isGoogleAppsScript) {
+                google.script.run
+                    .withSuccessHandler(() => showToast('ซิงค์ข้อมูลใบหน้าลง Google Sheets แล้ว', 'info'))
+                    .withFailureHandler(() => showToast('บันทึกในเครื่องแล้ว แต่ซิงค์ใบหน้าขึ้น Cloud ไม่สำเร็จ', 'error'))
+                    .saveUserToSheet(newUser);
+            }
+
+            buildFaceMatcher();
+            renderRegisteredUsers();
+
+            document.getElementById('register-form').reset();
+            retakeFaceForRegister();
+            showToast(`ลงทะเบียนคุณ ${name} สำเร็จ!`, 'success');
+        }
+
+        function renderRegisteredUsers() {
+            const listEl = document.getElementById('registered-users-list');
+            document.getElementById('user-count').textContent = registeredUsers.length;
+
+            if (registeredUsers.length === 0) {
+                listEl.innerHTML = `
+                    <div class="text-center py-12 text-slate-400 text-xs">
+                        <i data-lucide="users" class="w-9 h-9 mx-auto mb-2 opacity-40"></i>
+                        <p>ยังไม่มีรายชื่อพนักงานในระบบ</p>
+                    </div>
+                `;
+                lucide.createIcons();
+                return;
+            }
+
+            listEl.innerHTML = registeredUsers.map(user => `
+                <div class="flex items-center justify-between p-2.5 rounded-2xl border border-slate-100 bg-slate-50/70 hover:bg-slate-100/80 transition">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <img src="${user.avatar}" alt="${user.name}" class="w-11 h-11 rounded-xl object-cover border border-slate-200 shadow-2xs shrink-0">
+                        <div class="min-w-0">
+                            <p class="font-bold text-sm text-slate-800 truncate">${user.name}</p>
+                            <p class="text-[11px] text-slate-500 truncate">${user.empId} • ${user.role}</p>
+                        </div>
+                    </div>
+                    <button onclick="deleteUser('${user.id}', '${user.name}')" class="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition shrink-0" title="ลบข้อมูล">
+                        <i data-lucide="trash-2" class="w-4 h-4"></i>
+                    </button>
+                </div>
+            `).join('');
+            lucide.createIcons();
+        }
+
+        function deleteUser(userId, userName) {
+            openConfirmModal(
+                'ลบข้อมูลใบหน้าพนักงาน',
+                `คุณต้องการลบข้อมูลของ "${userName}" ออกจากระบบใช่หรือไม่?`,
+                () => {
+                    registeredUsers = registeredUsers.filter(u => u.id !== userId);
+                    localStorage.setItem('face_users_v1', JSON.stringify(registeredUsers));
+                    if (isGoogleAppsScript) {
+                        google.script.run.deleteUserFromSheet(userId);
+                    }
+                    buildFaceMatcher();
+                    renderRegisteredUsers();
+                    showToast(`ลบข้อมูลคุณ ${userName} เรียบร้อยแล้ว`, 'info');
+                }
+            );
+        }
+
+        // ==========================================
+        // 7. การแสดงประวัติเวลาเข้า-ออก & ส่งออก CSV
+        // ==========================================
+        function renderMiniLogs() {
+            const container = document.getElementById('recent-logs-mini');
+            const recent = attendanceLogs.slice(0, 3);
+
+            if (recent.length === 0) {
+                container.innerHTML = `<p class="text-slate-400 text-center py-2.5">ยังไม่มีประวัติการลงเวลา</p>`;
+                return;
+            }
+
+            container.innerHTML = recent.map(log => {
+                const isIn = log.type === 'IN';
+                return `
+                    <div class="flex items-center justify-between py-2 px-3 rounded-xl bg-slate-50 border border-slate-100">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="w-2 h-2 rounded-full ${isIn ? 'bg-emerald-500' : 'bg-rose-500'} shrink-0"></span>
+                            <span class="font-semibold text-slate-800 truncate">${log.name}</span>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${isIn ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">
+                                ${isIn ? 'เข้า' : 'ออก'}
+                            </span>
+                            <span class="text-slate-600 font-semibold tabular-nums">${log.timeStr}</span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderHistoryTable() {
+            const container = document.getElementById('history-list-container');
+            const filterDate = document.getElementById('filter-date').value;
+
+            let filtered = attendanceLogs;
+            if (filterDate) {
+                filtered = attendanceLogs.filter(l => l.isoDate === filterDate);
+            }
+
+            if (filtered.length === 0) {
+                container.innerHTML = `
+                    <div class="text-center py-12 text-slate-400">
+                        <i data-lucide="calendar-x" class="w-10 h-10 mx-auto mb-2 opacity-40"></i>
+                        <p class="text-sm">ไม่พบข้อมูลการลงเวลาในรายการที่เลือก</p>
+                    </div>
+                `;
+                lucide.createIcons();
+                return;
+            }
+
+            container.innerHTML = filtered.map(log => {
+                const isIn = log.type === 'IN';
+                return `
+                    <div class="flex items-center justify-between p-3.5 rounded-2xl border border-slate-100 bg-slate-50/70 hover:bg-white hover:shadow-xs transition">
+                        <div class="flex items-center gap-3.5 min-w-0">
+                            <img src="${log.avatar}" alt="${log.name}" class="w-11 h-11 sm:w-12 sm:h-12 rounded-xl object-cover border border-slate-200 shrink-0">
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <p class="font-bold text-sm text-slate-900 truncate">${log.name}</p>
+                                    <span class="text-[10px] bg-slate-200/80 text-slate-700 px-1.5 py-0.5 rounded-md font-semibold">${log.empId}</span>
+                                </div>
+                                <p class="text-xs text-slate-500 truncate mt-0.5">${log.role}</p>
+                            </div>
+                        </div>
+
+                        <div class="text-right shrink-0 ml-2">
+                            <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold ${isIn ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">
+                                <i data-lucide="${isIn ? 'log-in' : 'log-out'}" class="w-3 h-3"></i>
+                                ${isIn ? 'เข้างาน (IN)' : 'ออกงาน (OUT)'}
+                            </span>
+                            <div class="text-xs sm:text-sm font-bold text-slate-800 mt-1 tabular-nums">${log.timeStr} น.</div>
+                            <div class="flex items-center justify-end gap-1.5 mt-0.5">
+                                <span class="text-[11px] text-slate-400">${log.dateStr}</span>
+                                ${log.synced ? '<span title="บันทึกลง Google Sheet แล้ว" class="text-[10px] text-emerald-600 bg-emerald-50 border border-emerald-200/60 px-1.5 rounded font-semibold">✓ Sheet</span>' : ''}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+            lucide.createIcons();
+        }
+
+        function resetDateFilter() {
+            document.getElementById('filter-date').value = '';
+            renderHistoryTable();
+        }
+
+        function confirmClearHistory() {
+            if (attendanceLogs.length === 0) {
+                showToast('ไม่มีประวัติให้ล้าง', 'info');
+                return;
+            }
+            openConfirmModal(
+                'ล้างประวัติการลงเวลาทั้งหมด',
+                'ข้อมูลประวัติการเข้า-ออกทั้งหมดในเครื่องนี้จะถูกลบถาวร ยืนยันหรือไม่?',
+                () => {
+                    attendanceLogs = [];
+                    localStorage.setItem('face_logs_v1', JSON.stringify(attendanceLogs));
+                    renderHistoryTable();
+                    renderMiniLogs();
+                    showToast('ล้างประวัติการลงเวลาเรียบร้อยแล้ว', 'info');
+                }
+            );
+        }
+
+        function exportCSV() {
+            if (attendanceLogs.length === 0) {
+                showToast('ไม่มีข้อมูลสำหรับส่งออก', 'error');
+                return;
+            }
+
+            let csv = '\uFEFFรหัสอ้างอิง,รหัสพนักงาน,ชื่อ-นามสกุล,ตำแหน่ง/แผนก,ประเภท,วันที่,เวลา,ซิงค์ Google Sheet\n';
+            attendanceLogs.forEach(l => {
+                const typeText = l.type === 'IN' ? 'เข้างาน (IN)' : 'ออกงาน (OUT)';
+                const syncText = l.synced ? 'สำเร็จ' : 'ยังไม่ซิงค์';
+                csv += `"${l.id}","${l.empId}","${l.name}","${l.role}","${typeText}","${l.dateStr}","${l.timeStr}","${syncText}"\n`;
+            });
+
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `attendance_report_${new Date().toISOString().slice(0,10)}.csv`;
+            link.click();
+            URL.revokeObjectURL(url);
+            showToast('ดาวน์โหลดไฟล์รายงาน CSV สำเร็จ', 'success');
+        }
+
+        // ==========================================
+        // 8. การสลับแท็บและการแจ้งเตือน (UI Helpers)
+        // ==========================================
+        async function switchTab(tabName) {
+            activeTab = tabName;
+
+            ['scan', 'register', 'history'].forEach(t => {
+                const btn = document.getElementById(`tab-btn-${t}`);
+                const view = document.getElementById(`view-${t}`);
+                if (t === tabName) {
+                    btn.className = 'tab-btn flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all bg-blue-600 text-white shadow-sm';
+                    view.classList.remove('hidden');
+                } else {
+                    btn.className = 'tab-btn flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold transition-all text-slate-600 hover:bg-slate-100/80 hover:text-slate-900';
+                    view.classList.add('hidden');
+                }
+            });
+
+            if (tabName === 'scan' || tabName === 'register') {
+                if (tabName === 'register') retakeFaceForRegister();
+                await startCamera();
+            } else {
+                stopCamera();
+            }
+        }
+
+        // ==========================================
+        // 9. จัดการการเชื่อมต่อ Google Sheets (Real-time Sync)
+        // ==========================================
+        async function sendToGoogleSheet(logData) {
+            const payload = {
+                action: 'attendance',
+                logId: logData.id,
+                empId: logData.empId,
+                name: logData.name,
+                role: logData.role,
+                type: logData.type === 'IN' ? 'เข้างาน (IN)' : 'ออกงาน (OUT)',
+                date: logData.dateStr,
+                isoDate: logData.isoDate,
+                time: logData.timeStr
+            };
+
+            if (isGoogleAppsScript) {
+                google.script.run
+                    .withSuccessHandler(() => {
+                        const target = attendanceLogs.find(l => l.id === logData.id);
+                        if (target) {
+                            target.synced = true;
+                            localStorage.setItem('face_logs_v1', JSON.stringify(attendanceLogs));
+                            renderHistoryTable();
+                        }
+                        showToast('บันทึกลง Google Sheets เรียบร้อยแล้ว', 'info');
+                    })
+                    .withFailureHandler((err) => {
+                        console.error(err);
+                        showToast('บันทึกในเครื่องแล้ว แต่ส่งเข้า Google Sheet ไม่สำเร็จ', 'error');
+                    })
+                    .saveAttendanceToSheet(payload);
+                return;
+            }
+
+            try {
+                await fetch(googleSheetWebhookUrl, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: {
+                        'Content-Type': 'text/plain;charset=utf-8'
+                    },
+                    body: JSON.stringify(payload)
+                });
+
+                const target = attendanceLogs.find(l => l.id === logData.id);
+                if (target) {
+                    target.synced = true;
+                    localStorage.setItem('face_logs_v1', JSON.stringify(attendanceLogs));
+                    renderHistoryTable();
+                }
+                showToast('ซิงค์ข้อมูลลง Google Sheets เรียบร้อยแล้ว', 'info');
+            } catch (error) {
+                console.error('Google Sheet Sync Error:', error);
+                showToast('บันทึกในเครื่องแล้ว แต่ไม่สามารถส่งเข้า Google Sheet ได้', 'error');
+            }
+        }
+
+        function updateSheetStatusUI() {
+            const dot = document.getElementById('sheet-dot');
+            const btn = document.getElementById('btn-sheet-status');
+            const info = document.getElementById('sheet-connection-info');
+            const input = document.getElementById('google-sheet-url-input');
+
+            if (input) input.value = googleSheetWebhookUrl;
+
+            if (isGoogleAppsScript || googleSheetWebhookUrl) {
+                if (dot) dot.className = 'w-2 h-2 rounded-full bg-emerald-500 animate-pulse';
+                if (btn) btn.className = 'flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 transition active:scale-95';
+                if (info) {
+                    info.textContent = isGoogleAppsScript
+                        ? 'ทำงานบน Google Apps Script (ซิงค์อัตโนมัติ)'
+                        : 'เชื่อมต่อแล้ว พร้อมส่งข้อมูลแบบเรียลไทม์';
+                    info.className = 'text-emerald-600 font-semibold';
+                }
+            } else {
+                if (dot) dot.className = 'w-2 h-2 rounded-full bg-slate-400';
+                if (btn) btn.className = 'flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-600 transition active:scale-95';
+                if (info) {
+                    info.textContent = 'ยังไม่ได้เชื่อมต่อ (บันทึกเฉพาะในเครื่องนี้)';
+                    info.className = 'text-slate-500';
+                }
+            }
+        }
+
+        function openSheetSettingsModal() {
+            updateSheetStatusUI();
+            document.getElementById('sheet-modal').classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function closeSheetSettingsModal() {
+            document.getElementById('sheet-modal').classList.add('hidden');
+        }
+
+        function saveGoogleSheetUrl() {
+            const url = document.getElementById('google-sheet-url-input').value.trim();
+            if (url && !url.startsWith('https://script.google.com/')) {
+                showToast('รูปแบบ URL ไม่ถูกต้อง ต้องขึ้นต้นด้วย https://script.google.com/', 'error');
+                return;
+            }
+            googleSheetWebhookUrl = url;
+            localStorage.setItem('face_gsheet_url_v1', url);
+            updateSheetStatusUI();
+            closeSheetSettingsModal();
+            showToast(url ? 'บันทึกการเชื่อมต่อ Google Sheets สำเร็จ' : 'ยกเลิกการเชื่อมต่อ Google Sheets แล้ว', 'success');
+        }
+
+        async function testGoogleSheetConnection() {
+            const url = document.getElementById('google-sheet-url-input').value.trim();
+            if (!url) {
+                showToast('กรุณาวาง Web App URL ก่อนกดทดสอบ', 'error');
+                return;
+            }
+            try {
+                const now = new Date();
+                await fetch(url, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({
+                        action: 'attendance',
+                        logId: 'TEST-' + Date.now(),
+                        empId: 'TEST-001',
+                        name: 'ทดสอบระบบเชื่อมต่อ',
+                        role: 'System Admin',
+                        type: 'ทดสอบ (TEST)',
+                        date: now.toLocaleDateString('th-TH'),
+                        isoDate: now.toISOString().split('T')[0],
+                        time: now.toLocaleTimeString('th-TH', { hour12: false })
+                    })
+                });
+                showToast('ส่งข้อมูลทดสอบแล้ว! กรุณาตรวจสอบใน Google Sheet ของคุณ', 'success');
+            } catch (err) {
+                showToast('การเชื่อมต่อล้มเหลว กรุณาตรวจสอบ URL และสิทธิ์การเข้าถึง', 'error');
+            }
+        }
+
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            
+            const colors = {
+                success: 'bg-emerald-600 text-white',
+                error: 'bg-rose-600 text-white',
+                info: 'bg-slate-800 text-white'
+            };
+            const icons = {
+                success: 'check-circle',
+                error: 'alert-circle',
+                info: 'info'
+            };
+
+            toast.className = `${colors[type]} px-4 py-3 rounded-2xl shadow-lg flex items-center gap-2.5 text-xs sm:text-sm font-medium transition-all duration-300 transform translate-y-0 opacity-100`;
+            toast.innerHTML = `<i data-lucide="${icons[type]}" class="w-4 h-4 shrink-0"></i> <span>${message}</span>`;
+            
+            container.appendChild(toast);
+            lucide.createIcons();
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0', '-translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 3200);
+        }
+
+        let confirmCallback = null;
+        function openConfirmModal(title, desc, onYes) {
+            document.getElementById('confirm-modal-title').textContent = title;
+            document.getElementById('confirm-modal-desc').textContent = desc;
+            confirmCallback = onYes;
+            document.getElementById('confirm-modal').classList.remove('hidden');
+        }
+        function closeConfirmModal() {
+            document.getElementById('confirm-modal').classList.add('hidden');
+            confirmCallback = null;
+        }
+        document.getElementById('confirm-modal-yes').addEventListener('click', () => {
+            if (confirmCallback) confirmCallback();
+            closeConfirmModal();
+        });
+    </script>
+</body>
+</html>
