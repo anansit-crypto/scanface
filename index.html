@@ -359,9 +359,10 @@
                             <h3 class="text-base font-bold text-slate-900">รายชื่อในระบบ</h3>
                             <p class="text-xs text-slate-500">ลงทะเบียนแล้ว <span id="user-count" class="font-bold text-blue-600">0</span> คน</p>
                         </div>
-                        <div class="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                            <i data-lucide="users" class="w-4 h-4"></i>
-                        </div>
+                        <button type="button" onclick="syncAllFromGoogleSheet(true)" id="btn-sync-users" class="text-xs bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200/60 px-2.5 py-1.5 rounded-xl font-semibold flex items-center gap-1.5 transition active:scale-95" title="ดึงข้อมูลล่าสุดจาก Google Sheet">
+                            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                            <span>ซิงค์ Sheet</span>
+                        </button>
                     </div>
 
                     <div id="registered-users-list" class="space-y-2.5 overflow-y-auto max-h-[540px] pr-1 flex-1">
@@ -553,19 +554,95 @@
             }
         }
 
-        function syncUsersFromGoogleSheet() {
-            if (!isGoogleAppsScript) return;
-            google.script.run
-                .withSuccessHandler((cloudUsers) => {
-                    if (Array.isArray(cloudUsers)) {
-                        registeredUsers = cloudUsers;
-                        localStorage.setItem('face_users_v1', JSON.stringify(registeredUsers));
-                        buildFaceMatcher();
-                        renderRegisteredUsers();
+        // ดึงข้อมูลรายชื่อใบหน้าและประวัติการลงเวลาจาก Google Sheets (รองรับทั้ง Apps Script และ URL ภายนอก)
+        function mergeUsersList(cloudUsers) {
+            if (!Array.isArray(cloudUsers) || cloudUsers.length === 0) return;
+            const byId = new Map();
+            registeredUsers.forEach(u => byId.set(String(u.id), u));
+            cloudUsers.forEach(u => {
+                if (u && u.id) {
+                    byId.set(String(u.id), u);
+                }
+            });
+            registeredUsers = Array.from(byId.values());
+            localStorage.setItem('face_users_v1', JSON.stringify(registeredUsers));
+            buildFaceMatcher();
+            renderRegisteredUsers();
+        }
+
+        function mergeLogsList(cloudLogs) {
+            if (!Array.isArray(cloudLogs) || cloudLogs.length === 0) return;
+            const byId = new Map();
+            cloudLogs.forEach(l => {
+                if (l && l.id) byId.set(String(l.id), { ...l, synced: true });
+            });
+            attendanceLogs.forEach(l => {
+                if (l && l.id) {
+                    const existing = byId.get(String(l.id));
+                    byId.set(String(l.id), existing ? { ...existing, ...l, synced: existing.synced || l.synced } : l);
+                }
+            });
+            attendanceLogs = Array.from(byId.values()).sort((a, b) => {
+                const timeA = Number(String(a.id).replace(/\D/g, '')) || 0;
+                const timeB = Number(String(b.id).replace(/\D/g, '')) || 0;
+                return timeB - timeA;
+            });
+            localStorage.setItem('face_logs_v1', JSON.stringify(attendanceLogs));
+            renderMiniLogs();
+            renderHistoryTable();
+        }
+
+        function syncAllFromGoogleSheet(showFeedback = false) {
+            if (isGoogleAppsScript) {
+                google.script.run
+                    .withSuccessHandler((cloudUsers) => {
+                        mergeUsersList(cloudUsers);
+                        if (showFeedback) showToast('ซิงค์รายชื่อใบหน้าจาก Google Sheet แล้ว', 'success');
+                    })
+                    .withFailureHandler((err) => {
+                        console.error('Sync Users Error:', err);
+                        if (showFeedback) showToast('ดึงรายชื่อจาก Google Sheet ไม่สำเร็จ', 'error');
+                    })
+                    .getRegisteredUsersFromSheet();
+
+                google.script.run
+                    .withSuccessHandler((cloudLogs) => mergeLogsList(cloudLogs))
+                    .withFailureHandler((err) => console.error('Sync Logs Error:', err))
+                    .getAttendanceLogsFromSheet();
+                return;
+            }
+
+            if (!googleSheetWebhookUrl) {
+                if (showFeedback) showToast('กรุณาตั้งค่าลิงก์ Google Sheet ก่อนครับ', 'info');
+                return;
+            }
+
+            const sep = googleSheetWebhookUrl.includes('?') ? '&' : '?';
+            const syncUrl = `${googleSheetWebhookUrl}${sep}action=sync_all&t=${Date.now()}`;
+
+            fetch(syncUrl)
+                .then(res => res.json())
+                .then(data => {
+                    if (data && data.status === 'success') {
+                        mergeUsersList(data.users || []);
+                        mergeLogsList(data.logs || []);
+                        if (showFeedback) {
+                            showToast(`ซิงค์ข้อมูลสำเร็จ (${(data.users || []).length} คน)`, 'success');
+                        }
+                    } else if (showFeedback) {
+                        showToast('ไม่สามารถซิงค์ข้อมูลจาก Google Sheet ได้', 'error');
                     }
                 })
-                .withFailureHandler((err) => console.error('Sync Users Error:', err))
-                .getRegisteredUsersFromSheet();
+                .catch(err => {
+                    console.error('External Sheet Sync Error:', err);
+                    if (showFeedback) {
+                        showToast('เชื่อมต่อ Google Sheet ไม่สำเร็จ กรุณาตรวจสอบสิทธิ์ Web App (Anyone)', 'error');
+                    }
+                });
+        }
+
+        function syncUsersFromGoogleSheet() {
+            syncAllFromGoogleSheet(false);
         }
 
         window.onload = async function () {
@@ -1131,6 +1208,8 @@
                     .withSuccessHandler(() => showToast('ซิงค์ข้อมูลใบหน้าลง Google Sheets แล้ว', 'info'))
                     .withFailureHandler(() => showToast('บันทึกในเครื่องแล้ว แต่ซิงค์ใบหน้าขึ้น Cloud ไม่สำเร็จ', 'error'))
                     .saveUserToSheet(newUser);
+            } else if (googleSheetWebhookUrl) {
+                sendUserToExternalSheet(newUser);
             }
 
             buildFaceMatcher();
@@ -1182,6 +1261,13 @@
                     localStorage.setItem('face_users_v1', JSON.stringify(registeredUsers));
                     if (isGoogleAppsScript) {
                         google.script.run.deleteUserFromSheet(userId);
+                    } else if (googleSheetWebhookUrl) {
+                        fetch(googleSheetWebhookUrl, {
+                            method: 'POST',
+                            mode: 'no-cors',
+                            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                            body: JSON.stringify({ action: 'delete_user', userId: userId })
+                        }).catch(() => {});
                     }
                     buildFaceMatcher();
                     renderRegisteredUsers();
@@ -1348,6 +1434,24 @@
         // ==========================================
         // 9. จัดการการเชื่อมต่อ Google Sheets (Real-time Sync)
         // ==========================================
+        async function sendUserToExternalSheet(userObj) {
+            try {
+                await fetch(googleSheetWebhookUrl, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({
+                        action: 'register_user',
+                        user: userObj
+                    })
+                });
+                showToast('ส่งข้อมูลใบหน้าไปที่ Google Sheet แล้ว', 'info');
+            } catch (err) {
+                console.error('Send User Error:', err);
+                showToast('บันทึกในเครื่องแล้ว แต่ส่งใบหน้าเข้า Google Sheet ไม่สำเร็จ', 'error');
+            }
+        }
+
         async function sendToGoogleSheet(logData) {
             const payload = {
                 action: 'attendance',
@@ -1450,36 +1554,9 @@
             localStorage.setItem('face_gsheet_url_v1', url);
             updateSheetStatusUI();
             closeSheetSettingsModal();
-            showToast(url ? 'บันทึกการเชื่อมต่อ Google Sheets สำเร็จ' : 'ยกเลิกการเชื่อมต่อ Google Sheets แล้ว', 'success');
-        }
-
-        async function testGoogleSheetConnection() {
-            const url = document.getElementById('google-sheet-url-input').value.trim();
-            if (!url) {
-                showToast('กรุณาวาง Web App URL ก่อนกดทดสอบ', 'error');
-                return;
-            }
-            try {
-                const now = new Date();
-                await fetch(url, {
-                    method: 'POST',
-                    mode: 'no-cors',
-                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                    body: JSON.stringify({
-                        action: 'attendance',
-                        logId: 'TEST-' + Date.now(),
-                        empId: 'TEST-001',
-                        name: 'ทดสอบระบบเชื่อมต่อ',
-                        role: 'System Admin',
-                        type: 'ทดสอบ (TEST)',
-                        date: now.toLocaleDateString('th-TH'),
-                        isoDate: now.toISOString().split('T')[0],
-                        time: now.toLocaleTimeString('th-TH', { hour12: false })
-                    })
-                });
-                showToast('ส่งข้อมูลทดสอบแล้ว! กรุณาตรวจสอบใน Google Sheet ของคุณ', 'success');
-            } catch (err) {
-                showToast('การเชื่อมต่อล้มเหลว กรุณาตรวจสอบ URL และสิทธิ์การเข้าถึง', 'error');
+            showToast(url ? 'บันทึกการเชื่อมต่อ Google Sheets สำเร็จ กำลังซิงค์ข้อมูล...' : 'ยกเลิกการเชื่อมต่อ Google Sheets แล้ว', 'success');
+            if (url) {
+                syncAllFromGoogleSheet(true);
             }
         }
 
